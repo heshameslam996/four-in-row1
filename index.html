@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>أربعة في صف - أونلاين</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#111827;color:#fff;font-family:sans-serif;text-align:center;padding:12px}
+h1{margin:4px 0 10px;font-size:24px;color:#5ee7ff}
+button{font-size:16px;padding:10px 16px;margin:4px;border-radius:10px;border:0;background:#374151;color:#fff}
+#status{font-size:20px;font-weight:bold;margin:10px;min-height:28px}
+#info{margin-bottom:8px;line-height:1.7}
+#board{direction:ltr;display:grid;grid-template-columns:repeat(8,1fr);gap:4px;background:#1d4ed8;padding:6px;border-radius:14px;max-width:480px;margin:auto}
+.cell{aspect-ratio:1;border-radius:50%;background:#0b1020}
+.p0{background:#facc15}.p1{background:#ef4444}.p2{background:#22c55e}.p3{background:#e879f9}
+.win{box-shadow:0 0 0 3px #fff}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>أربعة في صف</h1>
+<button id="create">➕ اعمل أوضة</button>
+<button id="share" hidden>📤 ابعت اللينك لأصحابك</button>
+<button id="again" hidden>🔄 دور جديد</button>
+<div id="status"></div>
+<div id="info"></div>
+<div id="board" hidden></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const W=8,H=8,MAX=4;
+const names=['الأصفر','الأحمر','الأخضر','البنفسجي'];
+const colors=['#facc15','#ef4444','#22c55e','#e879f9'];
+const $=id=>document.getElementById(id);
+const room=new URLSearchParams(location.search).get('room');
+let peer,hostConn,isHost=false,me=null,S=null,conns=[],starter=0;
+
+const fresh=()=>({grid:Array.from({length:H},()=>Array(W).fill(null)),turn:0,over:false,win:[],seats:[true,false,false,false],score:[0,0,0,0]});
+const count=()=>S.seats.filter(Boolean).length;
+const nextSeat=from=>{for(let i=0;i<MAX;i++){const s=(from+i)%MAX;if(S.seats[s])return s;}return 0;};
+
+function findWin(r,c){
+  const p=S.grid[r][c];
+  for(const [dr,dc] of [[0,1],[1,0],[1,1],[1,-1]]){
+    const line=[[r,c]];
+    for(const s of [1,-1]){
+      let y=r+dr*s,x=c+dc*s;
+      while(y>=0&&y<H&&x>=0&&x<W&&S.grid[y][x]===p){line.push([y,x]);y+=dr*s;x+=dc*s;}
+    }
+    if(line.length>=4)return line;
+  }
+  return null;
+}
+// صاحب الأوضة هو الحَكَم: كل الحركات بتتراجع عنده
+function move(seat,c){
+  if(S.over||seat!==S.turn||count()<2||!Number.isInteger(c)||c<0||c>=W)return;
+  let r=H-1;
+  while(r>=0&&S.grid[r][c]!==null)r--;
+  if(r<0)return;
+  S.grid[r][c]=seat;
+  const line=findWin(r,c);
+  if(line){S.over=true;S.win=line;S.score[seat]++;}
+  else if(S.grid[0].every(v=>v!==null))S.over=true;
+  else S.turn=nextSeat(seat+1);
+  sync();
+}
+function sync(){
+  conns.forEach(k=>{if(k.open)k.send({state:S,you:k.seat});});
+  draw();
+}
+function draw(){
+  const b=$('board');b.hidden=false;b.innerHTML='';
+  for(let r=0;r<H;r++)for(let c=0;c<W;c++){
+    const d=document.createElement('div');
+    d.className='cell';
+    if(S.grid[r][c]!==null)d.classList.add('p'+S.grid[r][c]);
+    if(S.win.some(([y,x])=>y===r&&x===c))d.classList.add('win');
+    d.onclick=()=>{if(isHost)move(me,c);else if(hostConn.open)hostConn.send({move:c});};
+    b.appendChild(d);
+  }
+  let t;
+  if(count()<2)t='مستنيين أصحابك...';
+  else if(S.over)t=S.win.length?'🎉 '+names[S.turn]+' كسب!':'تعادل';
+  else t=S.turn===me?'دورك!':'دور '+names[S.turn];
+  $('status').textContent=t;
+  $('status').style.color=colors[S.turn];
+  $('info').textContent='لونك: '+names[me]+' — '+names.map((n,i)=>S.seats[i]?n+': '+S.score[i]:null).filter(Boolean).join(' | ');
+  $('again').hidden=!(isHost&&S.over);
+}
+function fail(msg){$('status').textContent=msg;}
+
+function createRoom(){
+  isHost=true;me=0;S=fresh();
+  $('create').hidden=true;fail('بنجهز الأوضة...');
+  const code='f4-'+Math.random().toString(36).slice(2,10);
+  peer=new Peer(code);
+  peer.on('open',()=>{$('share').hidden=false;draw();});
+  peer.on('connection',k=>{
+    k.on('open',()=>{
+      const seat=S.seats.indexOf(false);
+      if(seat<0){k.send({full:true});return;}
+      k.seat=seat;S.seats[seat]=true;conns.push(k);sync();
+    });
+    k.on('data',m=>{if(k.seat!==undefined&&m)move(k.seat,m.move);});
+    k.on('close',()=>{
+      if(k.seat===undefined)return;
+      conns=conns.filter(x=>x!==k);S.seats[k.seat]=false;
+      if(S.turn===k.seat&&!S.over)S.turn=nextSeat(k.seat+1);
+      sync();
+    });
+  });
+  peer.on('disconnected',()=>{if(!peer.destroyed)peer.reconnect();});
+  peer.on('error',()=>fail('حصلت مشكلة في الاتصال، جرب تاني'));
+  $('share').onclick=()=>{
+    const url=location.href.split('?')[0]+'?room='+code;
+    if(navigator.share)navigator.share({title:'تعالى العب أربعة في صف',url}).catch(()=>{});
+    else prompt('انسخ اللينك',url);
+  };
+}
+function join(){
+  $('create').hidden=true;fail('بندخلك الأوضة...');
+  peer=new Peer();
+  peer.on('open',()=>{
+    hostConn=peer.connect(room,{reliable:true});
+    hostConn.on('data',m=>{
+      if(m.full){fail('الأوضة مليانة (4 لعيبة)');return;}
+      S=m.state;me=m.you;draw();
+    });
+    hostConn.on('close',()=>fail('الاتصال اتقطع، حدّث الصفحة'));
+  });
+  peer.on('error',()=>fail('مش لاقي الأوضة. خلي صاحبها فاتح الصفحة وحدّث'));
+}
+$('create').onclick=createRoom;
+$('again').onclick=()=>{
+  const {seats,score}=S;
+  S=fresh();S.seats=seats;S.score=score;
+  S.turn=nextSeat(++starter);
+  sync();
+};
+if(room)join();
+</script>
+</body>
+</html>
